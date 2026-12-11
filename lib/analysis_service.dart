@@ -1,9 +1,11 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
-import 'package:http/browser_client.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:sqflite/sqflite.dart';
 
+import 'api_client.dart';
+import 'local_database.dart';
 import 'trading_service.dart';
 
 class AnalysisRecord {
@@ -86,16 +88,45 @@ class AnalysisImageFile {
 }
 
 class AnalysisService {
-  AnalysisService() : _client = BrowserClient()..withCredentials = true;
+  AnalysisService() : _client = ApiHttpClient.shared;
 
-  static final Uri _endpoint =
-      Uri.parse('http://localhost/trading_management_api/analysis.php');
-  static final Uri _imageEndpoint =
-      Uri.parse('http://localhost/trading_management_api/analysis-image.php');
+  static final Uri _endpoint = ApiConfig.endpoint('analysis.php');
+  static final Uri _imageEndpoint = ApiConfig.endpoint('analysis-image.php');
 
   final http.Client _client;
+  final _localDatabase = LocalDatabase.instance;
+
+  bool get _useLocalStorage =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   Future<List<AnalysisRecord>> loadAnalyses(int accountId) async {
+    if (_useLocalStorage) {
+      try {
+        final database = await _localDatabase.database;
+        final userId = await _localDatabase.currentUserId();
+        final rows = await database.rawQuery(
+          '''
+          SELECT a.id, a.trade_id, a.higher_description, a.middle_description,
+                 a.lower_description, a.created_at, t.asset, t.trade_date,
+                 t.trade_type, t.realized_pnl
+          FROM trading_analyses a
+          JOIN trades t ON t.id = a.trade_id AND t.user_id = a.user_id
+                       AND t.account_id = a.account_id
+          WHERE a.user_id = ? AND a.account_id = ?
+          ORDER BY a.created_at DESC, a.id DESC
+          ''',
+          [userId, accountId],
+        );
+        return rows.map(_analysisFromLocalRow).toList();
+      } on LocalDatabaseException catch (error) {
+        throw TradingException(error.message);
+      } on DatabaseException catch (error) {
+        throw TradingException('Unable to load trading analysis: $error');
+      }
+    }
+
     final response = await _requestJson(
       _endpoint.replace(
         queryParameters: {'action': 'list', 'account_id': '$accountId'},
@@ -127,15 +158,75 @@ class AnalysisService {
     required AnalysisImageFile lowerImage,
     required String lowerDescription,
   }) async {
-    final request = http.MultipartRequest(
-      'POST',
-      _endpoint.replace(queryParameters: const {'action': 'create'}),
-    )
-      ..fields['account_id'] = '$accountId'
-      ..fields['trade_id'] = '$tradeId'
-      ..fields['higher_description'] = higherDescription
-      ..fields['middle_description'] = middleDescription
-      ..fields['lower_description'] = lowerDescription;
+    if (_useLocalStorage) {
+      _validateLocalImage(higherImage, 'higher');
+      _validateLocalImage(middleImage, 'middle');
+      _validateLocalImage(lowerImage, 'lower');
+      _validateDescription(higherDescription, 'Higher');
+      _validateDescription(middleDescription, 'Middle');
+      _validateDescription(lowerDescription, 'Lower');
+      try {
+        final database = await _localDatabase.database;
+        final userId = await _localDatabase.currentUserId();
+        final trade = await database.query(
+          'trades',
+          columns: const ['id'],
+          where: 'id = ? AND account_id = ? AND user_id = ?',
+          whereArgs: [tradeId, accountId, userId],
+          limit: 1,
+        );
+        if (trade.isEmpty) {
+          throw const TradingException(
+            'That Asset Record trade was not found.',
+          );
+        }
+        final createdAt = DateTime.now().toUtc().toIso8601String();
+        final analysisId = await database.insert('trading_analyses', {
+          'user_id': userId,
+          'account_id': accountId,
+          'trade_id': tradeId,
+          'higher_image': higherImage.bytes,
+          'higher_description': higherDescription.trim(),
+          'middle_image': middleImage.bytes,
+          'middle_description': middleDescription.trim(),
+          'lower_image': lowerImage.bytes,
+          'lower_description': lowerDescription.trim(),
+          'created_at': createdAt,
+        });
+        final rows = await database.rawQuery(
+          '''
+          SELECT a.id, a.trade_id, a.higher_description, a.middle_description,
+                 a.lower_description, a.created_at, t.asset, t.trade_date,
+                 t.trade_type, t.realized_pnl
+          FROM trading_analyses a
+          JOIN trades t ON t.id = a.trade_id AND t.user_id = a.user_id
+                       AND t.account_id = a.account_id
+          WHERE a.user_id = ? AND a.account_id = ? AND a.id = ?
+          LIMIT 1
+          ''',
+          [userId, accountId, analysisId],
+        );
+        if (rows.isEmpty) {
+          throw const TradingException('Unable to read the saved analysis.');
+        }
+        return _analysisFromLocalRow(rows.first);
+      } on LocalDatabaseException catch (error) {
+        throw TradingException(error.message);
+      } on DatabaseException catch (error) {
+        throw TradingException('Unable to save trading analysis: $error');
+      }
+    }
+
+    final request =
+        http.MultipartRequest(
+            'POST',
+            _endpoint.replace(queryParameters: const {'action': 'create'}),
+          )
+          ..fields['account_id'] = '$accountId'
+          ..fields['trade_id'] = '$tradeId'
+          ..fields['higher_description'] = higherDescription
+          ..fields['middle_description'] = middleDescription
+          ..fields['lower_description'] = lowerDescription;
 
     for (final entry in <(String, AnalysisImageFile)>[
       ('higher', higherImage),
@@ -150,9 +241,7 @@ class AnalysisService {
         );
       }
       if (bytes.length > 5 * 1024 * 1024) {
-        throw TradingException(
-          'Each timeframe image must be 5 MB or smaller.',
-        );
+        throw TradingException('Each timeframe image must be 5 MB or smaller.');
       }
       request.files.add(
         http.MultipartFile.fromBytes(
@@ -185,11 +274,30 @@ class AnalysisService {
     if (!const {'higher', 'middle', 'lower'}.contains(timeframe)) {
       throw const TradingException('Invalid analysis timeframe.');
     }
+    if (_useLocalStorage) {
+      try {
+        final database = await _localDatabase.database;
+        final userId = await _localDatabase.currentUserId();
+        final rows = await database.query(
+          'trading_analyses',
+          columns: ['${timeframe}_image'],
+          where: 'id = ? AND user_id = ?',
+          whereArgs: [analysisId, userId],
+          limit: 1,
+        );
+        if (rows.isEmpty) {
+          throw const TradingException('Could not load the analysis image.');
+        }
+        return rows.first['${timeframe}_image'] as Uint8List;
+      } on LocalDatabaseException catch (error) {
+        throw TradingException(error.message);
+      } on DatabaseException catch (error) {
+        throw TradingException('Could not load the analysis image: $error');
+      }
+    }
+
     final uri = _imageEndpoint.replace(
-      queryParameters: {
-        'id': '$analysisId',
-        'timeframe': timeframe,
-      },
+      queryParameters: {'id': '$analysisId', 'timeframe': timeframe},
     );
 
     late final http.Response response;
@@ -208,6 +316,43 @@ class AnalysisService {
       );
     }
     return response.bodyBytes;
+  }
+
+  AnalysisRecord _analysisFromLocalRow(Map<String, Object?> row) {
+    final pnl = (row['realized_pnl'] as num).toDouble();
+    return AnalysisRecord.fromJson({
+      'id': row['id'],
+      'trade_id': row['trade_id'],
+      'asset': row['asset'],
+      'trade_date': row['trade_date'],
+      'trade_type': row['trade_type'],
+      'realized_pnl': pnl,
+      'result': pnl < 0 ? 'Loss' : (pnl > 0 ? 'Profit' : 'Breakeven'),
+      'higher_description': row['higher_description'],
+      'middle_description': row['middle_description'],
+      'lower_description': row['lower_description'],
+      'created_at': row['created_at'],
+    });
+  }
+
+  void _validateLocalImage(AnalysisImageFile image, String timeframe) {
+    if (image.bytes.isEmpty) {
+      throw TradingException(
+        'Could not read the selected $timeframe timeframe image. Please choose it again.',
+      );
+    }
+    if (image.bytes.length > 5 * 1024 * 1024) {
+      throw TradingException('Each timeframe image must be 5 MB or smaller.');
+    }
+  }
+
+  void _validateDescription(String description, String timeframe) {
+    final trimmed = description.trim();
+    if (trimmed.isEmpty || trimmed.length > 5000) {
+      throw TradingException(
+        '$timeframe timeframe description is required and must be 5,000 characters or fewer.',
+      );
+    }
   }
 
   Future<Map<String, dynamic>> _requestJson(Uri uri) async {
@@ -238,10 +383,14 @@ class AnalysisService {
     try {
       decoded = jsonDecode(body);
     } on FormatException {
-      throw const TradingException('The XAMPP API returned an invalid response.');
+      throw const TradingException(
+        'The XAMPP API returned an invalid response.',
+      );
     }
     if (decoded is! Map<String, dynamic>) {
-      throw const TradingException('The XAMPP API returned an invalid response.');
+      throw const TradingException(
+        'The XAMPP API returned an invalid response.',
+      );
     }
     return decoded;
   }

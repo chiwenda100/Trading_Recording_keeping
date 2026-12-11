@@ -1,7 +1,11 @@
 import 'dart:convert';
 
-import 'package:http/browser_client.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:sqflite/sqflite.dart';
+
+import 'api_client.dart';
+import 'local_database.dart';
 
 class TradingException implements Exception {
   const TradingException(this.message);
@@ -87,7 +91,9 @@ class TradingAccountSummary {
         name is! String ||
         currency is! String ||
         startingBalance == null) {
-      throw const TradingException('The server returned an invalid account list.');
+      throw const TradingException(
+        'The server returned an invalid account list.',
+      );
     }
     return TradingAccountSummary(
       id: id,
@@ -159,20 +165,50 @@ class TradeRecord {
 }
 
 class TradingService {
-  TradingService() : _client = BrowserClient()..withCredentials = true;
+  TradingService() : _client = ApiHttpClient.shared;
 
-  static final Uri _endpoint =
-      Uri.parse('http://localhost/trading_management_api/trade.php');
-  static final Uri _accountsEndpoint =
-      Uri.parse('http://localhost/trading_management_api/accounts.php');
+  static final Uri _endpoint = ApiConfig.endpoint('trade.php');
+  static final Uri _accountsEndpoint = ApiConfig.endpoint('accounts.php');
 
   final http.Client _client;
+  final _localDatabase = LocalDatabase.instance;
+
+  bool get _useLocalStorage =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   Future<List<TradingAccountSummary>> loadAccounts() async {
+    if (_useLocalStorage) {
+      return _withLocalDatabase('Unable to load trading accounts', (
+        database,
+        userId,
+      ) async {
+        final rows = await database.query(
+          'trading_accounts',
+          where: 'user_id = ?',
+          whereArgs: [userId],
+          orderBy: 'id',
+        );
+        return rows
+            .map(
+              (row) => TradingAccountSummary(
+                id: row['id'] as int,
+                name: row['account_name'] as String,
+                currency: row['currency'] as String,
+                startingBalance: (row['starting_balance'] as num).toDouble(),
+              ),
+            )
+            .toList();
+      });
+    }
+
     final data = await _request(_accountsEndpoint, 'GET', 'list');
     final accounts = data['accounts'];
     if (accounts is! List<dynamic>) {
-      throw const TradingException('The server returned an invalid account list.');
+      throw const TradingException(
+        'The server returned an invalid account list.',
+      );
     }
     return accounts.map((account) {
       if (account is! Map<String, dynamic>) {
@@ -186,6 +222,42 @@ class TradingService {
     required String name,
     required String startingBalance,
   }) async {
+    if (_useLocalStorage) {
+      return _withLocalDatabase('Unable to create the trading account', (
+        database,
+        userId,
+      ) async {
+        final balance = double.tryParse(startingBalance);
+        if (name.trim().isEmpty || balance == null || !balance.isFinite) {
+          throw const TradingException(
+            'Enter a valid account name and balance.',
+          );
+        }
+        try {
+          final id = await database.insert('trading_accounts', {
+            'user_id': userId,
+            'account_name': name.trim(),
+            'currency': 'USD',
+            'starting_balance': balance,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          });
+          return TradingAccountSummary(
+            id: id,
+            name: name.trim(),
+            currency: 'USD',
+            startingBalance: balance,
+          );
+        } on DatabaseException catch (error) {
+          if (error.toString().contains('UNIQUE constraint failed')) {
+            throw const TradingException(
+              'An account with this name already exists.',
+            );
+          }
+          rethrow;
+        }
+      });
+    }
+
     final data = await _request(
       _accountsEndpoint,
       'POST',
@@ -200,6 +272,15 @@ class TradingService {
   }
 
   Future<TradingAccount> loadAccount(int accountId) async {
+    if (_useLocalStorage) {
+      return _withLocalDatabase('Unable to load the trading account', (
+        database,
+        userId,
+      ) async {
+        return _loadLocalAccount(database, userId, accountId);
+      });
+    }
+
     final data = await _request(
       _endpoint,
       'GET',
@@ -220,6 +301,54 @@ class TradingService {
     required String takeProfitPrice,
     required String realizedPnl,
   }) async {
+    if (_useLocalStorage) {
+      return _withLocalDatabase('Unable to save the trade', (
+        database,
+        userId,
+      ) async {
+        final account = await database.query(
+          'trading_accounts',
+          columns: const ['id'],
+          where: 'id = ? AND user_id = ?',
+          whereArgs: [accountId, userId],
+          limit: 1,
+        );
+        if (account.isEmpty) {
+          throw const TradingException(
+            'The selected trading account was not found.',
+          );
+        }
+        final numbers = [
+          volume,
+          entryPrice,
+          stopLossPrice,
+          takeProfitPrice,
+          realizedPnl,
+        ].map(double.tryParse).toList();
+        if (numbers.any((number) => number == null || !number.isFinite)) {
+          throw const TradingException('Enter valid numbers for the trade.');
+        }
+        final tradeDate = DateTime.tryParse(date);
+        if (tradeDate == null) {
+          throw const TradingException('Enter a valid trade date.');
+        }
+        await database.insert('trades', {
+          'user_id': userId,
+          'account_id': accountId,
+          'asset': asset.trim(),
+          'trade_date': _dateOnly(tradeDate),
+          'trade_type': type,
+          'volume': numbers[0],
+          'entry_price': numbers[1],
+          'stop_loss_price': numbers[2],
+          'take_profit_price': numbers[3],
+          'realized_pnl': numbers[4],
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+        });
+        return _loadLocalAccount(database, userId, accountId);
+      });
+    }
+
     final data = await _request(
       _endpoint,
       'POST',
@@ -268,10 +397,14 @@ class TradingService {
     try {
       decoded = jsonDecode(response.body);
     } on FormatException {
-      throw const TradingException('The XAMPP API returned an invalid response.');
+      throw const TradingException(
+        'The XAMPP API returned an invalid response.',
+      );
     }
     if (decoded is! Map<String, dynamic>) {
-      throw const TradingException('The XAMPP API returned an invalid response.');
+      throw const TradingException(
+        'The XAMPP API returned an invalid response.',
+      );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final message = decoded['message'];
@@ -281,4 +414,86 @@ class TradingService {
     }
     return decoded;
   }
+
+  Future<TradingAccount> _loadLocalAccount(
+    Database database,
+    int userId,
+    int accountId,
+  ) async {
+    final accounts = await database.query(
+      'trading_accounts',
+      where: 'id = ? AND user_id = ?',
+      whereArgs: [accountId, userId],
+      limit: 1,
+    );
+    if (accounts.isEmpty) {
+      throw const TradingException(
+        'The selected trading account was not found.',
+      );
+    }
+    final account = accounts.first;
+    final trades = await database.query(
+      'trades',
+      where: 'account_id = ? AND user_id = ?',
+      whereArgs: [accountId, userId],
+      orderBy: 'trade_date DESC, id DESC',
+    );
+    final movements = await database.query(
+      'cash_movements',
+      where: 'account_id = ? AND user_id = ?',
+      whereArgs: [accountId, userId],
+    );
+    final startingBalance = (account['starting_balance'] as num).toDouble();
+    final realizedPnl = trades.fold<double>(
+      0,
+      (total, trade) => total + (trade['realized_pnl'] as num).toDouble(),
+    );
+    final cashTotal = movements.fold<double>(0, (total, movement) {
+      final amount = (movement['amount'] as num).toDouble();
+      return total +
+          (movement['movement_type'] == 'Deposit' ? amount : -amount);
+    });
+    return TradingAccount.fromJson({
+      'account': {
+        'id': accountId,
+        'name': account['account_name'],
+        'starting_balance': startingBalance,
+        'balance': startingBalance + realizedPnl + cashTotal,
+        'currency': account['currency'],
+      },
+      'trades': trades.map((trade) {
+        return {
+          'id': trade['id'],
+          'asset': trade['asset'],
+          'trade_date': trade['trade_date'],
+          'trade_type': trade['trade_type'],
+          'volume': trade['volume'],
+          'entry_price': trade['entry_price'],
+          'stop_loss_price': trade['stop_loss_price'],
+          'take_profit_price': trade['take_profit_price'],
+          'realized_pnl': trade['realized_pnl'],
+        };
+      }).toList(),
+    });
+  }
+
+  Future<T> _withLocalDatabase<T>(
+    String failureMessage,
+    Future<T> Function(Database, int) operation,
+  ) async {
+    try {
+      final database = await _localDatabase.database;
+      final userId = await _localDatabase.currentUserId();
+      return await operation(database, userId);
+    } on LocalDatabaseException catch (error) {
+      throw TradingException(error.message);
+    } on DatabaseException catch (error) {
+      throw TradingException('$failureMessage: $error');
+    }
+  }
+
+  String _dateOnly(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-'
+      '${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
 }

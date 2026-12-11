@@ -26,6 +26,25 @@ Flutter Web trading journal backed by PHP and MySQL in XAMPP.
    `C:\xampp\htdocs\trading_management_app`.
 8. For development, run the app from this directory with `flutter run -d chrome`.
 
+## Android
+
+The Android app stores its accounts, trades, deposits, analysis descriptions and
+images, and local sign-in details in SQLite on the phone. It works without
+XAMPP or an internet connection. Data is only on that device; it is not synced
+to the web app or other phones. Existing XAMPP records are not imported, and
+uninstalling the app may remove its local data.
+
+Build an installable APK with:
+
+```powershell
+flutter build apk --release
+```
+
+The APK is written to `build\app\outputs\flutter-apk\app-release.apk`.
+
+The default release APK is debug-signed for local installation; configure a
+private release signing key before publishing it.
+
 ## Asset Record
 
 After signing in, create or select a named USD account. Each account keeps its
@@ -46,11 +65,12 @@ and add a description for each higher, middle, and lower timeframe. The
 analysis card shows all three images and descriptions, with the linked trade's
 profit/loss/breakeven result.
 
-Analysis images are stored outside Apache's public document root and can only
-be retrieved by the signed-in user who owns the analysis. The API creates
-`C:\xampp\trading_management_uploads` when the first analysis is saved. To use
-a different private storage location, set `TRADING_UPLOAD_DIRECTORY` in the
-Apache/PHP environment.
+On Android, analysis images are stored in the phone's local SQLite database.
+On the web app, images are stored outside Apache's public document root and can
+only be retrieved by the signed-in user who owns the analysis. The API creates
+`C:\xampp\trading_management_uploads` when the first web analysis is saved. To
+use a different private storage location, set `TRADING_UPLOAD_DIRECTORY` in
+the Apache/PHP environment.
 
 ## Edge
 
@@ -71,7 +91,7 @@ CSV or PDF. **Settings** lets users update their profile and password and
 choose system, light, or dark appearance. Appearance is saved in the current
 browser; account currency is USD.
 
-The Flutter app calls the `auth.php`, `trade.php`, `analysis.php`,
-`analysis-image.php`, `edge.php`, `accounts.php`, and `reports.php` endpoints under
-`http://localhost/trading_management_api`. The API allows browser requests
-from `localhost` and `127.0.0.1` for local development.
+The web app calls the `auth.php`, `trade.php`, `analysis.php`,
+`analysis-image.php`, `edge.php`, `accounts.php`, and `reports.php` endpoints
+under `http://localhost/trading_management_api`. The API allows browser
+requests from `localhost` and `127.0.0.1` for local development.

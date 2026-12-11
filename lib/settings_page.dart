@@ -123,7 +123,7 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
       setState(() {
         _isSavingAppearance = false;
-        _message = 'Appearance preference saved on this browser.';
+        _message = 'Appearance preference saved on this device.';
       });
     } catch (error) {
       if (!mounted) return;
@@ -161,9 +161,9 @@ class _SettingsPageState extends State<SettingsPage> {
             Text(
               'Settings',
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    color: colors.primary,
-                    fontWeight: FontWeight.w700,
-                  ),
+                color: colors.primary,
+                fontWeight: FontWeight.w700,
+              ),
             ),
             const SizedBox(height: 4),
             Text(
@@ -172,10 +172,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             if (_error != null || widget.appearanceError != null) ...[
               const SizedBox(height: 18),
-              _messageCard(
-                _error ?? widget.appearanceError!,
-                isError: true,
-              ),
+              _messageCard(_error ?? widget.appearanceError!, isError: true),
             ],
             if (_message != null) ...[
               const SizedBox(height: 18),
@@ -204,7 +201,9 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Text(
         message,
         style: TextStyle(
-          color: isError ? colors.onErrorContainer : colors.onSecondaryContainer,
+          color: isError
+              ? colors.onErrorContainer
+              : colors.onSecondaryContainer,
         ),
       ),
     );
@@ -221,9 +220,8 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               Text(
                 'Profile',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 18),
               LayoutBuilder(
@@ -257,8 +255,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: TextFormField(
                           controller: _emailController,
                           keyboardType: TextInputType.emailAddress,
-                          decoration:
-                              const InputDecoration(labelText: 'Email address'),
+                          decoration: const InputDecoration(
+                            labelText: 'Email address',
+                          ),
                           validator: _validateEmail,
                         ),
                       ),
@@ -295,9 +294,8 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               Text(
                 'Change password',
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
+                style: Theme.of(context).textTheme.titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 18),
               LayoutBuilder(
@@ -344,8 +342,8 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                           validator: (value) =>
                               value != _newPasswordController.text
-                                  ? 'Passwords do not match.'
-                                  : null,
+                              ? 'Passwords do not match.'
+                              : null,
                         ),
                       ),
                     ],
@@ -379,13 +377,12 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             Text(
               'Appearance',
-              style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 8),
             Text(
-              'This preference is saved locally in this browser.',
+              'This preference is saved locally on this device.',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -405,10 +402,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     value: ThemeMode.light,
                     child: Text('Light'),
                   ),
-                  DropdownMenuItem(
-                    value: ThemeMode.dark,
-                    child: Text('Dark'),
-                  ),
+                  DropdownMenuItem(value: ThemeMode.dark, child: Text('Dark')),
                 ],
                 onChanged: _isSavingAppearance ? null : _saveAppearance,
               ),
